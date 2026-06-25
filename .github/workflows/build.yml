@@ -1,0 +1,31 @@
+name: build-dylib
+
+# Builds SpokenAudioFix.dylib on a Linux runner (no macOS minutes needed) and
+# uploads it as an artifact. Grab it from the run's "Artifacts" section, then
+# inject + sign on-device (Feather) or with inject.py.
+
+on:
+  push:
+    paths: ["Sources/**", "build.sh", ".github/workflows/build.yml"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install clang + lld
+        run: sudo apt-get update && sudo apt-get install -y clang lld
+
+      - name: Build (release)
+        run: ./build.sh
+
+      - name: Build (debug, SAFIX logging)
+        run: SAF_DEBUG=1 OUT=build/SpokenAudioFix-debug.dylib ./build.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SpokenAudioFix-dylib
+          path: build/SpokenAudioFix*.dylib
+          if-no-files-found: error

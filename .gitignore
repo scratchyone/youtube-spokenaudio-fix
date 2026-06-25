@@ -1,0 +1,11 @@
+# build artifacts
+build/
+*.dylib
+
+# downloaded SDK
+sdk/
+
+# never commit app binaries / packages (copyrighted, large)
+*.ipa
+*.app/
+Payload/
