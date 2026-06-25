@@ -37,6 +37,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#import "SAFPrefs.h"
 
 #if defined(SAF_DEBUG) && SAF_DEBUG
   #define SAFLOG(fmt, ...) NSLog(@"SAFIX " fmt, ##__VA_ARGS__)
@@ -137,13 +138,24 @@ static void Swizzle(Class cls, SEL sel, IMP newImp, IMP *store) {
     SAFLOG(@"  hooked %@", NSStringFromSelector(sel));
 }
 
-#if defined(SAF_DEBUG) && SAF_DEBUG
+// Always-on: watches for interruptions so we can rewind on resume (if enabled).
 @interface SAFObserver : NSObject @end
 @implementation SAFObserver
-- (void)interrupted:(NSNotification *)n { SAFLOG(@"INTERRUPTION userInfo=%@", n.userInfo); }
+- (void)interrupted:(NSNotification *)n {
+    NSNumber *type = n.userInfo[AVAudioSessionInterruptionTypeKey];
+    SAFLOG(@"INTERRUPTION type=%@ userInfo=%@", type, n.userInfo);
+    if (type.unsignedIntegerValue == AVAudioSessionInterruptionTypeEnded && SAFRewindEnabled()) {
+        double secs = SAFRewindSeconds();
+        if (secs <= 0) return;
+        // Let YouTube's own resume settle, then rewind so you catch the recap.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.30 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            SAFRewindActiveVideoBySeconds(secs);
+        });
+    }
+}
 @end
 static SAFObserver *gObs;
-#endif
 
 #pragma mark - Diagnostic HUD (3-finger long-press toggles)
 
@@ -203,11 +215,10 @@ static void Init(void) {
             Swizzle(s, @selector(setCategory:withOptions:error:), (IMP)r_CWOE, (IMP*)&o_CWOE);
             Swizzle(s, @selector(setMode:error:), (IMP)r_ME, (IMP*)&o_ME);
         } else { SAFLOG(@"ERROR: AVAudioSession class not found"); }
-#if defined(SAF_DEBUG) && SAF_DEBUG
+        SAFRegisterDefaults();
         gObs = [SAFObserver new];
         [[NSNotificationCenter defaultCenter] addObserver:gObs selector:@selector(interrupted:)
             name:AVAudioSessionInterruptionNotification object:nil];
-#endif
         Class w = objc_getClass("UIWindow");
         if (w) Swizzle(w, @selector(makeKeyAndVisible), (IMP)r_mkv, (IMP*)&o_mkv);
     }

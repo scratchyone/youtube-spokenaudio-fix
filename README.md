@@ -43,6 +43,32 @@ the dylib has **no CydiaSubstrate / ElleKit / logos dependency** and links only
 system frameworks. That means a signing tool (Feather/Sideloadly) can sign it
 as-is with nothing extra to bundle.
 
+## Optional: rewind after a prompt (the "recap" feature)
+
+Like podcast apps that jump back a few seconds when an interruption ends,
+SpokenAudioFix can **rewind the video a few seconds when YouTube resumes** after
+a Maps prompt, so you re-hear what got cut. **Off by default.**
+
+It adds a native **"SpokenAudioFix" section to YouTube's own Settings menu**:
+
+- a switch — **Rewind after navigation prompt**
+- a row — **Rewind amount** → opens a slider (0–20s, snaps to 0.5s) with a live
+  readout, pushed onto YouTube's own settings nav stack.
+
+How it works:
+- The settings section is injected the way mainstream tweaks do it — hooking
+  `+[YTAppSettingsPresentationData settingsCategoryOrder]` to add a category id
+  and `-[YTSettingsSectionItemManager updateSectionForCategory:withEntry:]` to
+  build the rows (see `Sources/SAFSettings.m`). Done with manual runtime
+  swizzling, so it keeps the no-Substrate/no-YouTubeHeader build.
+- On interruption-ended, if enabled, it seeks the active player back N seconds
+  via `-[YTPlayerViewController seekToTime:]` (fallback `scrubToTime:`), reading
+  the current position from `currentVideoMediaTime` (see `Sources/SAFRewind.m`).
+  The active player is captured from
+  `playbackController:didActivateVideo:withPlaybackData:`, with a
+  window-hierarchy walk as fallback.
+- Settings persist in `NSUserDefaults` (`SAF_rewindEnabled`, `SAF_rewindSeconds`).
+
 ## Build
 
 No Xcode required. On Linux or macOS:

@@ -53,7 +53,7 @@ if [[ "$(uname)" == "Darwin" ]]; then
     -Wno-deprecated-declarations -Wno-unused -dynamiclib \
     -install_name @executable_path/Frameworks/SpokenAudioFix.dylib \
     -framework Foundation -framework UIKit -framework AVFoundation -framework QuartzCore -framework CoreGraphics \
-    "${DEFS[@]}" -o "$OUT" Sources/SpokenAudioFix.m
+    "${DEFS[@]}" -o "$OUT" Sources/*.m
 else
   clang \
     -target arm64-apple-ios"$MINOS" -isysroot "$SDK" -fobjc-arc -fblocks \
@@ -61,7 +61,7 @@ else
     -install_name @executable_path/Frameworks/SpokenAudioFix.dylib \
     -framework Foundation -framework UIKit -framework AVFoundation -framework QuartzCore -framework CoreGraphics \
     -fuse-ld="$LD" -Wl,-arch,arm64 -Wl,-platform_version,ios,"$MINOS",13.2 -Wl,-syslibroot,"$SDK" \
-    "${DEFS[@]}" -o "$OUT" Sources/SpokenAudioFix.m
+    "${DEFS[@]}" -o "$OUT" Sources/*.m
 fi
 echo "[*] done -> $OUT"
 file "$OUT"
