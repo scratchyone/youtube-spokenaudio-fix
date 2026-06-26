@@ -1,19 +1,17 @@
 //
-//  SAFSettings.m — adds a native "SpokenAudioFix" section to YouTube's own
+//  SAFSettings.xm — adds a native "SpokenAudioFix" section to YouTube's own
 //  in-app Settings, with:
 //    • a switch: "Rewind after navigation prompt" (off by default)
 //    • a row: "Rewind amount" -> pushes a UISlider screen (0–20s) with a live
 //      readout, into YouTube's settings navigation stack.
 //
-//  Same no-Theos style as the rest of the tweak: manual runtime swizzling and
-//  objc_getClass(), so there is no Substrate/ElleKit or YouTubeHeader build
-//  dependency. Private YouTube classes are reached at runtime and messaged
-//  through minimal forward declarations below; if a class/selector is missing
-//  on a given YouTube build, the section is simply skipped (no crash).
+//  Private YouTube classes are reached at runtime and messaged through minimal
+//  forward declarations below; if a class/selector is missing on a given
+//  YouTube build, %hook simply doesn't apply (no crash) and the section is
+//  skipped.
 //
 
 #import <UIKit/UIKit.h>
-#import <objc/runtime.h>
 #import <objc/message.h>
 #import <math.h>
 #import "SAFPrefs.h"
@@ -45,6 +43,14 @@ static const NSInteger SAFSection = 7421;
            headerHidden:(BOOL)headerHidden;
 - (void)pushViewController:(UIViewController *)viewController;
 - (void)reloadData;
+@end
+
+@interface YTAppSettingsPresentationData : NSObject
++ (NSArray *)settingsCategoryOrder;
+@end
+
+@interface YTSettingsSectionItemManager : NSObject
+- (void)updateSectionForCategory:(NSUInteger)category withEntry:(id)entry;
 @end
 
 #pragma mark - The slider screen (lives inside YouTube's settings nav stack)
@@ -179,12 +185,12 @@ static void SAFBuildSection(id manager, __unused id entry) {
         [svc setSectionItems:items forCategory:SAFSection title:@"SpokenAudioFix" titleDescription:nil headerHidden:NO];
 }
 
-#pragma mark - Swizzles
+#pragma mark - Hooks
 
 // + [YTAppSettingsPresentationData settingsCategoryOrder]  -> insert our id
-static NSArray *(*orig_categoryOrder)(id, SEL);
-static NSArray *repl_categoryOrder(id self, SEL _cmd) {
-    NSArray *order = orig_categoryOrder(self, _cmd);
+%hook YTAppSettingsPresentationData
++ (NSArray *)settingsCategoryOrder {
+    NSArray *order = %orig;
     if (![order isKindOfClass:[NSArray class]]) return order;
     NSMutableArray *m = [order mutableCopy];
     NSUInteger i = [m indexOfObject:@(1)];
@@ -192,31 +198,20 @@ static NSArray *repl_categoryOrder(id self, SEL _cmd) {
     else [m addObject:@(SAFSection)];
     return m;
 }
+%end
 
 // - [YTSettingsSectionItemManager updateSectionForCategory:withEntry:]
-static void (*orig_updateSection)(id, SEL, NSUInteger, id);
-static void repl_updateSection(id self, SEL _cmd, NSUInteger category, id entry) {
+%hook YTSettingsSectionItemManager
+- (void)updateSectionForCategory:(NSUInteger)category withEntry:(id)entry {
     if (category == (NSUInteger)SAFSection) { SAFBuildSection(self, entry); return; }
-    orig_updateSection(self, _cmd, category, entry);
+    %orig;
 }
+%end
 
-__attribute__((constructor))
-static void SAFSettingsInit(void) {
+#pragma mark - Init
+
+%ctor {
     @autoreleasepool {
         SAFRegisterDefaults();
-
-        Class presCls = objc_getClass("YTAppSettingsPresentationData");
-        Method cm = presCls ? class_getClassMethod(presCls, @selector(settingsCategoryOrder)) : NULL;
-        if (cm) {
-            orig_categoryOrder = (NSArray *(*)(id, SEL))method_getImplementation(cm);
-            method_setImplementation(cm, (IMP)repl_categoryOrder);
-        }
-
-        Class mgrCls = objc_getClass("YTSettingsSectionItemManager");
-        Method im = mgrCls ? class_getInstanceMethod(mgrCls, @selector(updateSectionForCategory:withEntry:)) : NULL;
-        if (im) {
-            orig_updateSection = (void (*)(id, SEL, NSUInteger, id))method_getImplementation(im);
-            method_setImplementation(im, (IMP)repl_updateSection);
-        }
     }
 }

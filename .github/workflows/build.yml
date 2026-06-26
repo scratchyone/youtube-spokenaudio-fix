@@ -1,31 +1,41 @@
-name: build-dylib
+name: build-package
 
-# Builds SpokenAudioFix.dylib on a Linux runner (no macOS minutes needed) and
-# uploads it as an artifact. Grab it from the run's "Artifacts" section, then
-# inject + sign on-device (Feather) or with inject.py.
+# Builds the SpokenAudioFix Theos package (.deb) on a macOS runner and uploads
+# it as an artifact. Grab it from the run's "Artifacts" section. For sideloading
+# (no jailbreak), extract the dylib from the .deb and inject it into a decrypted
+# YouTube .ipa with inject.py / Feather / Sideloadly.
 
 on:
   push:
-    paths: ["Sources/**", "build.sh", ".github/workflows/build.yml"]
+    paths:
+      - "**/*.xm"
+      - "**/*.x"
+      - "**/*.h"
+      - "Makefile"
+      - "control"
+      - "SpokenAudioFix.plist"
+      - ".github/workflows/build.yml"
   workflow_dispatch:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install clang + lld
-        run: sudo apt-get update && sudo apt-get install -y clang lld
+      - name: Install Theos
+        run: |
+          bash -c "$(curl -fsSL https://raw.githubusercontent.com/theos/theos/master/bin/install-theos)"
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
 
-      - name: Build (release)
-        run: ./build.sh
+      - name: Build package (release)
+        run: make package FINALPACKAGE=1
 
-      - name: Build (debug, SAFIX logging)
-        run: SAF_DEBUG=1 OUT=build/SpokenAudioFix-debug.dylib ./build.sh
+      - name: Build package (debug, SAFIX logging)
+        run: make package DEBUG=1
 
       - uses: actions/upload-artifact@v4
         with:
-          name: SpokenAudioFix-dylib
-          path: build/SpokenAudioFix*.dylib
+          name: SpokenAudioFix-deb
+          path: packages/*.deb
           if-no-files-found: error

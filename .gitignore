@@ -1,9 +1,7 @@
-# build artifacts
-build/
+# Theos build artifacts
+.theos/
+packages/
 *.dylib
-
-# downloaded SDK
-sdk/
 
 # never commit app binaries / packages (copyrighted, large)
 *.ipa

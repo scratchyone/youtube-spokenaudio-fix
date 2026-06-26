@@ -1,0 +1,9 @@
+Package: com.scratchyone.spokenaudiofix
+Name: SpokenAudioFix
+Version: 1.1.0
+Architecture: iphoneos-arm64
+Description: Make Apple Maps navigation prompts pause (not duck) YouTube audio, with an optional rewind-on-resume recap.
+Maintainer: scratchyone
+Author: scratchyone
+Section: Tweaks
+Depends: mobilesubstrate (>= 0.9.5000), firmware (>= 14.0)

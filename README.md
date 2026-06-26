@@ -1,8 +1,10 @@
 # SpokenAudioFix
 
-A jailed (no-jailbreak) tweak for **YouTube on iOS** that makes **Apple Maps
-turn-by-turn prompts pause the video's audio instead of ducking it** — so you
-stop missing a second of dialogue under every navigation prompt.
+A **Theos tweak** for **YouTube on iOS** that makes **Apple Maps turn-by-turn
+prompts pause the video's audio instead of ducking it** — so you stop missing a
+second of dialogue under every navigation prompt. Works on a **jailbroken**
+device (`.deb`) or **sideloaded** with no jailbreak (inject the dylib into a
+decrypted YouTube `.ipa`).
 
 ## The problem
 
@@ -35,13 +37,14 @@ setCategory:mode:routeSharingPolicy:options:error:
 ```
 
 Hooking only the usual setters does nothing — the playback session slips past
-untouched. `SpokenAudioFix` swizzles **every** `AVAudioSession` category/mode
+untouched. `SpokenAudioFix` hooks **every** `AVAudioSession` category/mode
 setter, including that 5-arg variant (verified via `idevicesyslog` — see below).
 
-Implementation is pure Objective-C runtime swizzling in a load constructor, so
-the dylib has **no CydiaSubstrate / ElleKit / logos dependency** and links only
-system frameworks. That means a signing tool (Feather/Sideloadly) can sign it
-as-is with nothing extra to bundle.
+Implementation is a **Theos / Logos tweak** (`%hook`). It targets only the
+YouTube bundle (`com.google.ios.youtube`) via `SpokenAudioFix.plist` and links
+the Logos hooking runtime (CydiaSubstrate) like every other YouTube `.ipa`
+tweak — sideload tools (Feather/Sideloadly) bundle that shim automatically, and
+on a jailbroken device the `.deb` pulls it in as a dependency.
 
 ## Optional: rewind after a prompt (the "recap" feature)
 
@@ -59,11 +62,12 @@ How it works:
 - The settings section is injected the way mainstream tweaks do it — hooking
   `+[YTAppSettingsPresentationData settingsCategoryOrder]` to add a category id
   and `-[YTSettingsSectionItemManager updateSectionForCategory:withEntry:]` to
-  build the rows (see `Sources/SAFSettings.m`). Done with manual runtime
-  swizzling, so it keeps the no-Substrate/no-YouTubeHeader build.
+  build the rows (see `SAFSettings.xm`). Private YouTube classes are reached via
+  minimal forward declarations, so there's no YouTubeHeader build dependency; if
+  a class/selector is missing on a given build the section is simply skipped.
 - On interruption-ended, if enabled, it seeks the active player back N seconds
   via `-[YTPlayerViewController seekToTime:]` (fallback `scrubToTime:`), reading
-  the current position from `currentVideoMediaTime` (see `Sources/SAFRewind.m`).
+  the current position from `currentVideoMediaTime` (see `SAFRewind.xm`).
   The active player is captured from
   `playbackController:didActivateVideo:withPlaybackData:`, with a
   window-hierarchy walk as fallback.
@@ -71,32 +75,44 @@ How it works:
 
 ## Build
 
-No Xcode required. On Linux or macOS:
+Requires [Theos](https://theos.dev). Then:
 
 ```bash
-./build.sh                 # release  -> build/SpokenAudioFix.dylib
-SAF_DEBUG=1 ./build.sh     # with NSLog tracing (tag "SAFIX")
+make package              # release  -> packages/*.deb
+make package DEBUG=1      # with NSLog tracing (tag "SAFIX")
+make package FINALPACKAGE=1   # stripped release build
 ```
 
-On Linux the script auto-downloads a lean iOS 13.2 SDK (every API used existed
-by then) and links with `lld`. Or push to GitHub and let
-[`.github/workflows/build.yml`](.github/workflows/build.yml) build the dylib on
-a Linux runner — download it from the run's **Artifacts** (handy if you have no
-Mac).
+Builds for **rootless** jailbreaks by default; override with
+`make package THEOS_PACKAGE_SCHEME=rootful`. The compiled dylib lands at
+`.theos/obj/SpokenAudioFix.dylib` (used directly for sideloading, below).
 
-## Install (sideload, no jailbreak)
+Or push to GitHub and let
+[`.github/workflows/build.yml`](.github/workflows/build.yml) build the `.deb` on
+a macOS runner — download it from the run's **Artifacts**.
+
+## Install — jailbroken
+
+Install the `.deb` from `packages/` with your package manager (Sileo/Zebra) or
+`dpkg -i`. It depends on `mobilesubstrate`, drops into
+`…/MobileSubstrate/DynamicLibraries`, and the bundle filter loads it only into
+YouTube. Respring.
+
+## Install — sideload (no jailbreak)
 
 1. Obtain a **decrypted** YouTube `.ipa` (App Store binaries are FairPlay
    encrypted and can't be re-signed). This repo does **not** ship one.
 2. Inject the dylib:
    ```bash
    pip install lief
-   python3 inject.py YouTube.ipa build/SpokenAudioFix.dylib -o YouTube-SpokenAudioFix.ipa
+   python3 inject.py YouTube.ipa .theos/obj/SpokenAudioFix.dylib -o YouTube-SpokenAudioFix.ipa
    ```
-   (Feather and Sideloadly can also inject a dylib at sign time instead of using
-   `inject.py`.)
+   (Feather and Sideloadly can also inject the dylib at sign time instead of
+   using `inject.py`.)
 3. **Sign + install** the output with **Feather** / **Sideloadly** using your
-   own certificate.
+   own certificate. Because the tweak uses Logos hooks, make sure the signer
+   **bundles a Substrate replacement** (CydiaSubstrate / ElleKit) — Feather and
+   Sideloadly do this automatically for tweak dylibs.
 4. Keep the bundle id `com.google.ios.youtube` and **delete the App Store
    YouTube** first (renaming the bundle id tends to break Google sign-in).
 
@@ -108,7 +124,7 @@ Mac).
 - **On-device:** while a video is actively playing, **three-finger long-press**
   (~0.7s) toggles a small HUD showing the last Playback config. You want
   `forced: …SpokenAudio` and `effective: …SpokenAudio`.
-- **With a computer:** build with `SAF_DEBUG=1`, then:
+- **With a computer:** build with `make package DEBUG=1`, then:
   ```bash
   idevicesyslog | grep --line-buffered SAFIX
   ```

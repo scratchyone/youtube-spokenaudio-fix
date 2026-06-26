@@ -1,5 +1,5 @@
 //
-//  SAFRewind.m — seeks the currently-playing YouTube video back by N seconds.
+//  SAFRewind.xm — seeks the currently-playing YouTube video back by N seconds.
 //
 //  YouTube exposes no singleton for "the active player", so we stash a weak
 //  reference to the YTPlayerViewController each time a video activates
@@ -13,7 +13,6 @@
 //
 
 #import <UIKit/UIKit.h>
-#import <objc/runtime.h>
 #import <objc/message.h>
 #import "SAFPrefs.h"
 
@@ -22,6 +21,7 @@
 - (CGFloat)currentVideoTotalMediaTime;
 - (void)seekToTime:(CGFloat)time;
 - (void)scrubToTime:(CGFloat)time;
+- (void)playbackController:(id)controller didActivateVideo:(id)video withPlaybackData:(id)data;
 @end
 
 // Weak so we never message a deallocated controller.
@@ -69,23 +69,9 @@ void SAFRewindActiveVideoBySeconds(double seconds) {
 
 #pragma mark - Capture the active player
 
-static void (*orig_didActivate)(id, SEL, id, id, id);
-static void repl_didActivate(id self, SEL _cmd, id controller, id video, id data) {
-    orig_didActivate(self, _cmd, controller, video, data);
+%hook YTPlayerViewController
+- (void)playbackController:(id)controller didActivateVideo:(id)video withPlaybackData:(id)data {
+    %orig;
     gActivePVC = self;
 }
-
-__attribute__((constructor))
-static void SAFRewindInit(void) {
-    @autoreleasepool {
-        Class pvcCls = objc_getClass("YTPlayerViewController");
-        if (!pvcCls) return;
-        Method m = class_getInstanceMethod(pvcCls, @selector(playbackController:didActivateVideo:withPlaybackData:));
-        if (m) {
-            orig_didActivate = (void (*)(id, SEL, id, id, id))method_getImplementation(m);
-            method_setImplementation(m, (IMP)repl_didActivate);
-        }
-        // If the selector is absent on this build, SAFActivePlayer() still works
-        // via the window-hierarchy fallback.
-    }
-}
+%end

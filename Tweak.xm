@@ -1,8 +1,8 @@
 //
-//  SpokenAudioFix.m
+//  Tweak.xm — SpokenAudioFix core hooks (Theos / Logos)
 //
-//  Jailed tweak for YouTube on iOS that makes Apple Maps turn-by-turn prompts
-//  PAUSE the video's audio instead of DUCKING it.
+//  Makes Apple Maps turn-by-turn prompts PAUSE YouTube's audio instead of
+//  DUCKING it.
 //
 //  Background
 //  ----------
@@ -18,25 +18,18 @@
 //  `AVAudioSessionModeSpokenAudio`. Maps then pauses YouTube and YouTube resumes
 //  itself when the prompt ends.
 //
-//  Note (the part that actually mattered): YouTube configures playback via the
-//  5-argument `setCategory:mode:routeSharingPolicy:options:error:`, NOT the more
-//  common 4-arg variant. Hooking only the usual setters does nothing. We hook
-//  every variant below; the 5-arg one is the one that fires for video playback.
-//
-//  Implementation: pure Objective-C runtime swizzling in a load constructor — no
-//  CydiaSubstrate / ElleKit / logos dependency, so the built dylib links only
-//  system frameworks and can be signed as-is by Feather/Sideloadly.
+//  The part that actually mattered: YouTube configures playback via the 5-arg
+//  `setCategory:mode:routeSharingPolicy:options:error:`, NOT the more common
+//  4-arg variant. We hook every variant below; the 5-arg one is the one that
+//  fires for video playback.
 //
 //  Build SAF_DEBUG=1 to enable NSLog tracing (tag "SAFIX"). Off by default.
 //  Diagnostic HUD: three-finger long-press (~0.7s) toggles an on-screen readout
 //  of the last Playback session config. Hidden by default.
 //
 
-#import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
-#import <objc/runtime.h>
-#import <objc/message.h>
 #import "SAFPrefs.h"
 
 #if defined(SAF_DEBUG) && SAF_DEBUG
@@ -62,83 +55,73 @@ static void RecordPlayback(id session, NSString *via, NSString *req, NSString *f
     SAFLOG(@"PLAYBACK via=%@ requested=%@ forced=%@ effective-after=%@", via, req, forced, eff);
 }
 
+#pragma mark - AVAudioSession: force SpokenAudio mode for Playback sessions
+
+%hook AVAudioSession
+
 // setCategory:mode:options:error:
-static BOOL (*o_CMOE)(id, SEL, NSString *, NSString *, NSUInteger, NSError **);
-static BOOL r_CMOE(id self, SEL _cmd, NSString *c, NSString *m, NSUInteger o, NSError **e) {
+- (BOOL)setCategory:(NSString *)c mode:(NSString *)m options:(NSUInteger)o error:(NSError **)e {
     BOOL force = ShouldForce(c);
     SAFLOG(@"setCategory:mode:options: cat=%@ mode=%@ opt=%lu force=%d", c, m, (unsigned long)o, force);
     NSString *use = force ? AVAudioSessionModeSpokenAudio : m;
-    BOOL rv = o_CMOE(self, _cmd, c, use, o, e);
+    BOOL rv = %orig(c, use, o, e);
     if (force) RecordPlayback(self, @"setCategory:mode:options:", m, use);
     return rv;
 }
 
 // setCategory:mode:routeSharingPolicy:options:error:  (the one YouTube uses for video)
-static BOOL (*o_CMRPOE)(id, SEL, NSString *, NSString *, NSUInteger, NSUInteger, NSError **);
-static BOOL r_CMRPOE(id self, SEL _cmd, NSString *c, NSString *m, NSUInteger rsp, NSUInteger o, NSError **e) {
+- (BOOL)setCategory:(NSString *)c mode:(NSString *)m routeSharingPolicy:(NSUInteger)rsp options:(NSUInteger)o error:(NSError **)e {
     BOOL force = ShouldForce(c);
     SAFLOG(@"setCategory:mode:routeSharingPolicy:options: cat=%@ mode=%@ rsp=%lu opt=%lu force=%d",
            c, m, (unsigned long)rsp, (unsigned long)o, force);
     NSString *use = force ? AVAudioSessionModeSpokenAudio : m;
-    BOOL rv = o_CMRPOE(self, _cmd, c, use, rsp, o, e);
+    BOOL rv = %orig(c, use, rsp, o, e);
     if (force) RecordPlayback(self, @"setCategory:mode:rsp:options:", m, use);
     return rv;
 }
 
-// setCategory:error:
-static BOOL (*o_CE)(id, SEL, NSString *, NSError **);
-static BOOL r_CE(id self, SEL _cmd, NSString *c, NSError **e) {
+// setCategory:error:  -> redirect to the mode-aware setter when forcing
+- (BOOL)setCategory:(NSString *)c error:(NSError **)e {
     BOOL force = ShouldForce(c);
     SAFLOG(@"setCategory:error: cat=%@ force=%d", c, force);
     if (force) {
-        BOOL rv = ((BOOL (*)(id, SEL, NSString *, NSString *, NSUInteger, NSError **))objc_msgSend)(
-            self, @selector(setCategory:mode:options:error:),
-            c, AVAudioSessionModeSpokenAudio, (NSUInteger)0, e);
+        BOOL rv = [self setCategory:c mode:AVAudioSessionModeSpokenAudio options:0 error:e];
         RecordPlayback(self, @"setCategory:error:", @"(default)", AVAudioSessionModeSpokenAudio);
         return rv;
     }
-    return o_CE(self, _cmd, c, e);
+    return %orig(c, e);
 }
 
-// setCategory:withOptions:error:
-static BOOL (*o_CWOE)(id, SEL, NSString *, NSUInteger, NSError **);
-static BOOL r_CWOE(id self, SEL _cmd, NSString *c, NSUInteger o, NSError **e) {
+// setCategory:withOptions:error:  -> redirect to the mode-aware setter when forcing
+- (BOOL)setCategory:(NSString *)c withOptions:(NSUInteger)o error:(NSError **)e {
     BOOL force = ShouldForce(c);
     SAFLOG(@"setCategory:withOptions: cat=%@ opt=%lu force=%d", c, (unsigned long)o, force);
     if (force) {
-        BOOL rv = ((BOOL (*)(id, SEL, NSString *, NSString *, NSUInteger, NSError **))objc_msgSend)(
-            self, @selector(setCategory:mode:options:error:),
-            c, AVAudioSessionModeSpokenAudio, o, e);
+        BOOL rv = [self setCategory:c mode:AVAudioSessionModeSpokenAudio options:o error:e];
         RecordPlayback(self, @"setCategory:withOptions:", @"(default)", AVAudioSessionModeSpokenAudio);
         return rv;
     }
-    return o_CWOE(self, _cmd, c, o, e);
+    return %orig(c, o, e);
 }
 
-// setMode:error:
-static BOOL (*o_ME)(id, SEL, NSString *, NSError **);
-static BOOL r_ME(id self, SEL _cmd, NSString *m, NSError **e) {
+// setMode:error:  -> force SpokenAudio while the current category is Playback
+- (BOOL)setMode:(NSString *)m error:(NSError **)e {
     NSString *cat = @"?";
     @try { cat = [self valueForKey:@"category"]; } @catch (__unused id ex) {}
     BOOL force = ShouldForce(cat);
     SAFLOG(@"setMode: mode=%@ currentCat=%@ force=%d", m, cat, force);
     if (force) {
-        BOOL rv = o_ME(self, _cmd, AVAudioSessionModeSpokenAudio, e);
+        BOOL rv = %orig(AVAudioSessionModeSpokenAudio, e);
         RecordPlayback(self, @"setMode:", m, AVAudioSessionModeSpokenAudio);
         return rv;
     }
-    return o_ME(self, _cmd, m, e);
+    return %orig(m, e);
 }
 
-static void Swizzle(Class cls, SEL sel, IMP newImp, IMP *store) {
-    Method m = class_getInstanceMethod(cls, sel);
-    if (!m) { SAFLOG(@"  (selector not found: %@)", NSStringFromSelector(sel)); return; }
-    *store = method_getImplementation(m);
-    method_setImplementation(m, newImp);
-    SAFLOG(@"  hooked %@", NSStringFromSelector(sel));
-}
+%end
 
-// Always-on: watches for interruptions so we can rewind on resume (if enabled).
+#pragma mark - Interruption observer (rewind on resume, if enabled)
+
 @interface SAFObserver : NSObject @end
 @implementation SAFObserver
 - (void)interrupted:(NSNotification *)n {
@@ -195,31 +178,24 @@ static SAFObserver *gObs;
     }
 }
 @end
-static void (*o_mkv)(id, SEL);
-static void r_mkv(id self, SEL _cmd) {
-    o_mkv(self, _cmd);
+
+%hook UIWindow
+- (void)makeKeyAndVisible {
+    %orig;
     dispatch_async(dispatch_get_main_queue(), ^{
-        if ([self isKindOfClass:[UIWindow class]]) [[SAFHud shared] attachToWindow:(UIWindow *)self];
+        [[SAFHud shared] attachToWindow:self];
     });
 }
+%end
 
-__attribute__((constructor))
-static void Init(void) {
+#pragma mark - Init
+
+%ctor {
     @autoreleasepool {
         SAFLOG(@"loaded into %@", [NSProcessInfo processInfo].processName);
-        Class s = objc_getClass("AVAudioSession");
-        if (s) {
-            Swizzle(s, @selector(setCategory:mode:options:error:), (IMP)r_CMOE, (IMP*)&o_CMOE);
-            Swizzle(s, @selector(setCategory:mode:routeSharingPolicy:options:error:), (IMP)r_CMRPOE, (IMP*)&o_CMRPOE);
-            Swizzle(s, @selector(setCategory:error:), (IMP)r_CE, (IMP*)&o_CE);
-            Swizzle(s, @selector(setCategory:withOptions:error:), (IMP)r_CWOE, (IMP*)&o_CWOE);
-            Swizzle(s, @selector(setMode:error:), (IMP)r_ME, (IMP*)&o_ME);
-        } else { SAFLOG(@"ERROR: AVAudioSession class not found"); }
         SAFRegisterDefaults();
         gObs = [SAFObserver new];
         [[NSNotificationCenter defaultCenter] addObserver:gObs selector:@selector(interrupted:)
             name:AVAudioSessionInterruptionNotification object:nil];
-        Class w = objc_getClass("UIWindow");
-        if (w) Swizzle(w, @selector(makeKeyAndVisible), (IMP)r_mkv, (IMP*)&o_mkv);
     }
 }
