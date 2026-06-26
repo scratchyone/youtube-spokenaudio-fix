@@ -16,6 +16,12 @@
 #import <math.h>
 #import "SAFPrefs.h"
 
+#if defined(SAF_DEBUG) && SAF_DEBUG
+  #define SAFLOG(fmt, ...) NSLog(@"SAFIX " fmt, ##__VA_ARGS__)
+#else
+  #define SAFLOG(fmt, ...) do {} while (0)
+#endif
+
 // An arbitrary settings category id that won't collide with YouTube's own.
 static const NSInteger SAFSection = 7421;
 
@@ -49,8 +55,28 @@ static const NSInteger SAFSection = 7421;
 + (NSArray *)settingsCategoryOrder;
 @end
 
+// Modern "grouped settings" layout: the category order comes from here instead
+// of +settingsCategoryOrder. Each group has a localized `title` and a `type`.
+@interface YTSettingsGroupData : NSObject
+@property (nonatomic, readonly, assign) NSUInteger type;
+@property (nonatomic, readonly, strong) NSString *title;
+- (NSArray<NSNumber *> *)orderedCategories;
+@end
+
 @interface YTSettingsSectionItemManager : NSObject
 - (void)updateSectionForCategory:(NSUInteger)category withEntry:(id)entry;
+@end
+
+// YTIIcon is a protobuf whose only real field is an integer iconType (a catalog
+// icon) — it has no custom-image slot. But the settings cell renders a section
+// icon by simply sending -iconImageWithColor: to whatever object is passed as
+// `icon:` (declared `id`, no type check). So we subclass YTIIcon and override
+// that selector to return our own image — see SAFSettingsIcon below.
+@interface YTIIcon : NSObject
+@property (nonatomic, assign) NSInteger iconType;
+- (UIImage *)iconImageWithColor:(UIColor *)color;
+- (UIImage *)iconImageWithSelected:(BOOL)selected;
+- (UIImage *)iconImageWithPageStyle:(NSInteger)style;
 @end
 
 #pragma mark - The slider screen (lives inside YouTube's settings nav stack)
@@ -140,13 +166,47 @@ static const NSInteger SAFSection = 7421;
 }
 @end
 
+#pragma mark - Custom section icon
+
+// Our settings-row icon. Self-contained (a template SF Symbol rendered at
+// runtime) so it needs no bundled asset and works whether installed as a .deb
+// or sideloaded into the .ipa. YouTube's cell tints the icon with the theme
+// color, so we honor that to match the rest of the list (light/dark aware).
+static UIImage *SAFIconImage(UIColor *color) {
+    UIImage *img = nil;
+    if (@available(iOS 13.0, *)) {
+        UIImageSymbolConfiguration *cfg =
+            [UIImageSymbolConfiguration configurationWithPointSize:22 weight:UIImageSymbolWeightRegular];
+        img = [UIImage systemImageNamed:@"speaker.wave.2.fill" withConfiguration:cfg];
+    }
+    if (img && color && [img respondsToSelector:@selector(imageWithTintColor:renderingMode:)])
+        img = [img imageWithTintColor:color renderingMode:UIImageRenderingModeAlwaysOriginal];
+    return img;
+}
+
+// A YTIIcon subclass that renders our custom image instead of a catalog icon.
+// Registered at load only if YTIIcon exists; otherwise we fall back to no icon.
+%subclass SAFSettingsIcon : YTIIcon
+%new
+- (UIImage *)iconImageWithColor:(UIColor *)color { return SAFIconImage(color); }
+%new
+- (UIImage *)iconImageWithSelected:(BOOL)selected { return SAFIconImage(nil); }
+%new
+- (UIImage *)iconImageWithPageStyle:(NSInteger)style { return SAFIconImage(nil); }
+%end
+
+static id SAFMakeIcon(void) {
+    Class cls = objc_getClass("SAFSettingsIcon");
+    return cls ? [cls new] : nil;
+}
+
 #pragma mark - Build the section
 
 static void SAFBuildSection(id manager, __unused id entry) {
     Class itemCls = objc_getClass("YTSettingsSectionItem");
-    if (!itemCls) return;
+    if (!itemCls) { SAFLOG(@"SAFBuildSection: YTSettingsSectionItem class missing"); return; }
     YTSettingsViewController *svc = [manager valueForKey:@"_settingsViewControllerDelegate"];
-    if (!svc) return;
+    if (!svc) { SAFLOG(@"SAFBuildSection: _settingsViewControllerDelegate nil"); return; }
 
     NSMutableArray *items = [NSMutableArray array];
 
@@ -178,32 +238,85 @@ static void SAFBuildSection(id manager, __unused id entry) {
                    }];
     if (amount) [items addObject:amount];
 
+    id icon = SAFMakeIcon();
     SEL iconSel = @selector(setSectionItems:forCategory:title:icon:titleDescription:headerHidden:);
-    if ([svc respondsToSelector:iconSel])
-        [svc setSectionItems:items forCategory:SAFSection title:@"SpokenAudioFix" icon:nil titleDescription:nil headerHidden:NO];
+    if (icon && [svc respondsToSelector:iconSel])
+        [svc setSectionItems:items forCategory:SAFSection title:@"SpokenAudioFix" icon:icon titleDescription:nil headerHidden:NO];
     else
         [svc setSectionItems:items forCategory:SAFSection title:@"SpokenAudioFix" titleDescription:nil headerHidden:NO];
 }
 
 #pragma mark - Hooks
 
-// + [YTAppSettingsPresentationData settingsCategoryOrder]  -> insert our id
-%hook YTAppSettingsPresentationData
-+ (NSArray *)settingsCategoryOrder {
-    NSArray *order = %orig;
+// Insert our category id into an order array (after "General" / id 1 if present).
+static NSArray *SAFInsertCategory(NSArray *order) {
     if (![order isKindOfClass:[NSArray class]]) return order;
+    if ([order containsObject:@(SAFSection)]) return order;   // already inserted
     NSMutableArray *m = [order mutableCopy];
     NSUInteger i = [m indexOfObject:@(1)];
     if (i != NSNotFound) [m insertObject:@(SAFSection) atIndex:i + 1];
     else [m addObject:@(SAFSection)];
     return m;
 }
+
+// Append our category id to the end of an order array (used for grouped layout,
+// where we land inside a specific group rather than after General).
+static NSArray *SAFAppendCategory(NSArray *order) {
+    if (![order isKindOfClass:[NSArray class]]) return order;
+    if ([order containsObject:@(SAFSection)]) return order;   // already inserted
+    NSMutableArray *m = [order mutableCopy];
+    [m addObject:@(SAFSection)];
+    return m;
+}
+
+// YouTube's own localized title for the "Video and audio preferences" group.
+// We match the live group against this so placement is locale-independent.
+static NSString *SAFVideoAudioGroupTitle(void) {
+    static NSString *title = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        title = [[NSBundle mainBundle]
+            localizedStringForKey:@"settings.youtube.settings.group.video_and_audio_preferences"
+                            value:@""
+                            table:@"Localizable"];
+    });
+    return title.length ? title : nil;
+}
+
+// Classic settings layout: + [YTAppSettingsPresentationData settingsCategoryOrder]
+%hook YTAppSettingsPresentationData
++ (NSArray *)settingsCategoryOrder {
+    NSArray *order = SAFInsertCategory(%orig);
+    SAFLOG(@"settingsCategoryOrder (classic) -> %@", order);
+    return order;
+}
+%end
+
+// Modern grouped-settings layout: - [YTSettingsGroupData orderedCategories]
+// (newer YouTube builds no longer call settingsCategoryOrder). Place our row
+// inside the "Video and audio preferences" group, matched by its localized
+// title so it works regardless of device language.
+%hook YTSettingsGroupData
+- (NSArray<NSNumber *> *)orderedCategories {
+    NSArray *cats = %orig;
+    NSString *target = SAFVideoAudioGroupTitle();
+    if (target && [self.title isEqualToString:target]) {
+        NSArray *out = SAFAppendCategory(cats);
+        SAFLOG(@"orderedCategories: injected into '%@' group -> %@", self.title, out);
+        return out;
+    }
+    return cats;
+}
 %end
 
 // - [YTSettingsSectionItemManager updateSectionForCategory:withEntry:]
 %hook YTSettingsSectionItemManager
 - (void)updateSectionForCategory:(NSUInteger)category withEntry:(id)entry {
-    if (category == (NSUInteger)SAFSection) { SAFBuildSection(self, entry); return; }
+    if (category == (NSUInteger)SAFSection) {
+        SAFLOG(@"updateSectionForCategory: building SpokenAudioFix section");
+        SAFBuildSection(self, entry);
+        return;
+    }
     %orig;
 }
 %end

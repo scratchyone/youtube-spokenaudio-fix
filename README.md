@@ -59,12 +59,24 @@ It adds a native **"SpokenAudioFix" section to YouTube's own Settings menu**:
   readout, pushed onto YouTube's own settings nav stack.
 
 How it works:
-- The settings section is injected the way mainstream tweaks do it — hooking
-  `+[YTAppSettingsPresentationData settingsCategoryOrder]` to add a category id
-  and `-[YTSettingsSectionItemManager updateSectionForCategory:withEntry:]` to
-  build the rows (see `SAFSettings.xm`). Private YouTube classes are reached via
-  minimal forward declarations, so there's no YouTubeHeader build dependency; if
-  a class/selector is missing on a given build the section is simply skipped.
+- The settings section is injected the way mainstream tweaks do it — adding a
+  category id to YouTube's settings order, then building the rows in
+  `-[YTSettingsSectionItemManager updateSectionForCategory:withEntry:]`
+  (see `SAFSettings.xm`). Two ordering paths are hooked because YouTube ships
+  two settings layouts: the classic
+  `+[YTAppSettingsPresentationData settingsCategoryOrder]` and the newer
+  grouped-settings `-[YTSettingsGroupData orderedCategories]` (recent builds use
+  the latter and no longer call the former). In the grouped layout the row is
+  placed inside the **Video and audio preferences** group, matched by reading
+  YouTube's own localized group title so it works in any language. Private
+  YouTube classes are reached via minimal forward declarations, so there's no
+  YouTubeHeader build dependency; if a class/selector is missing on a given
+  build that path is simply skipped.
+- The section icon is a self-contained template SF Symbol (no bundled asset, so
+  it works sideloaded too). `YTIIcon` has no custom-image slot, but YouTube's
+  settings cell just sends `-iconImageWithColor:` to whatever object is passed
+  as the icon, so a small `YTIIcon` subclass returns our image and lets YouTube
+  tint it to match the theme.
 - On interruption-ended, if enabled, it seeks the active player back N seconds
   via `-[YTPlayerViewController seekToTime:]` (fallback `scrubToTime:`), reading
   the current position from `currentVideoMediaTime` (see `SAFRewind.xm`).
@@ -121,9 +133,9 @@ YouTube. Respring.
 
 ## Verify it's working
 
-- **On-device:** while a video is actively playing, **three-finger long-press**
-  (~0.7s) toggles a small HUD showing the last Playback config. You want
-  `forced: …SpokenAudio` and `effective: …SpokenAudio`.
+- **On-device:** play a video, then trigger an Apple Maps turn-by-turn prompt.
+  YouTube should **pause** for the prompt and resume afterward (previously it
+  kept playing at a ducked volume).
 - **With a computer:** build with `make package DEBUG=1`, then:
   ```bash
   idevicesyslog | grep --line-buffered SAFIX

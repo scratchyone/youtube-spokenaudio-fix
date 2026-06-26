@@ -24,8 +24,6 @@
 //  fires for video playback.
 //
 //  Build SAF_DEBUG=1 to enable NSLog tracing (tag "SAFIX"). Off by default.
-//  Diagnostic HUD: three-finger long-press (~0.7s) toggles an on-screen readout
-//  of the last Playback session config. Hidden by default.
 //
 
 #import <UIKit/UIKit.h>
@@ -38,21 +36,18 @@
   #define SAFLOG(fmt, ...) do {} while (0)
 #endif
 
-// Last PLAYBACK-category config, for the HUD (kept separate from haptics noise).
-static NSString *gpVia    = @"(none)";
-static NSString *gpReq    = @"(none)";
-static NSString *gpForced = @"(none)";
-static NSString *gpEff    = @"(none)";
-
 static BOOL ShouldForce(NSString *category) {
     return [category isEqualToString:AVAudioSessionCategoryPlayback];
 }
 
-static void RecordPlayback(id session, NSString *via, NSString *req, NSString *forced) {
+// Debug-only trace of the resulting Playback session config.
+static void RecordPlayback(__unused id session, __unused NSString *via,
+                           __unused NSString *req, __unused NSString *forced) {
+#if defined(SAF_DEBUG) && SAF_DEBUG
     NSString *eff = @"?";
     @try { eff = [session valueForKey:@"mode"] ?: @"(nil)"; } @catch (__unused id e) {}
-    gpVia = via; gpReq = req ?: @"(default)"; gpForced = forced; gpEff = eff;
     SAFLOG(@"PLAYBACK via=%@ requested=%@ forced=%@ effective-after=%@", via, req, forced, eff);
+#endif
 }
 
 #pragma mark - AVAudioSession: force SpokenAudio mode for Playback sessions
@@ -139,54 +134,6 @@ static void RecordPlayback(id session, NSString *via, NSString *req, NSString *f
 }
 @end
 static SAFObserver *gObs;
-
-#pragma mark - Diagnostic HUD (3-finger long-press toggles)
-
-@interface SAFHud : NSObject
-@property (nonatomic, strong) UILabel *label;
-@property (nonatomic, strong) NSTimer *timer;
-+ (instancetype)shared;
-- (void)attachToWindow:(UIWindow *)win;
-- (void)toggle:(UILongPressGestureRecognizer *)g;
-@end
-@implementation SAFHud
-+ (instancetype)shared { static SAFHud *s; static dispatch_once_t o; dispatch_once(&o,^{s=[SAFHud new];}); return s; }
-- (void)attachToWindow:(UIWindow *)win {
-    if (!win || self.label.superview == win) return;
-    if (!self.label) {
-        UILabel *l = [[UILabel alloc] initWithFrame:CGRectMake(8,70,380,104)];
-        l.numberOfLines=0; l.font=[UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
-        l.textColor=[UIColor greenColor]; l.backgroundColor=[[UIColor blackColor] colorWithAlphaComponent:0.72];
-        l.layer.cornerRadius=6; l.clipsToBounds=YES; l.userInteractionEnabled=NO; l.hidden=YES;
-        self.label=l;
-    }
-    [win addSubview:self.label]; [win bringSubviewToFront:self.label];
-    UILongPressGestureRecognizer *g=[[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(toggle:)];
-    g.numberOfTouchesRequired=3; g.minimumPressDuration=0.7; g.cancelsTouchesInView=NO;
-    [win addGestureRecognizer:g];
-}
-- (void)toggle:(UILongPressGestureRecognizer *)g {
-    if (g.state!=UIGestureRecognizerStateBegan) return;
-    self.label.hidden=!self.label.hidden;
-    if (!self.label.hidden) {
-        [self.label.superview bringSubviewToFront:self.label];
-        if (!self.timer) self.timer=[NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *t){
-            [SAFHud shared].label.text=[NSString stringWithFormat:
-              @" SpokenAudioFix (last PLAYBACK)\n via:      %@\n yt-mode:  %@\n forced:   %@\n effective:%@",
-              gpVia, gpReq, gpForced, gpEff];
-        }];
-    }
-}
-@end
-
-%hook UIWindow
-- (void)makeKeyAndVisible {
-    %orig;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [[SAFHud shared] attachToWindow:self];
-    });
-}
-%end
 
 #pragma mark - Init
 
